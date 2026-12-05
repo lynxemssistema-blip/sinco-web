@@ -428,7 +428,13 @@ module.exports = function registerCadastroCliente(app, deps) {
                 );
                 return r;
             });
-            res.json({ success: true, data: rows, smtpConfigurado: smtpConfigurado() });
+            // Dados usados na tentativa de conexão ao banco do cliente (diagnóstico para o superadmin)
+            const data = rows.map(row => {
+                if (!['AGUARDANDO_BANCO', 'PENDENTE', 'DUPLICADA'].includes(row.status)) return row;
+                const d = dadosBanco(row.nome_empresa);
+                return { ...row, tentativa_conexao: { host: d.db_host, banco: d.db_name, usuario: d.db_user, senha: d.db_pass } };
+            });
+            res.json({ success: true, data, smtpConfigurado: smtpConfigurado() });
         } catch (err) {
             console.error('[Cadastro] Erro ao listar solicitações:', err);
             res.status(500).json({ success: false, message: 'Erro ao listar solicitações: ' + err.message });
@@ -511,6 +517,42 @@ module.exports = function registerCadastroCliente(app, deps) {
         } catch (err) {
             console.error('[Cadastro] Erro ao concluir solicitação:', err);
             res.status(500).json({ success: false, message: 'Erro ao concluir cadastro: ' + err.message });
+        }
+    });
+
+    // ---------------------------------------------------------------
+    // ADMIN: enviar e-mail manual ao cliente (pedido aprovado) com mensagem digitada na tela
+    // ---------------------------------------------------------------
+    app.post('/api/admin/solicitacoes/:id/enviar-email', authenticateAdmin, async (req, res) => {
+        const para = String(req.body?.para || '').trim().toLowerCase();
+        const assunto = String(req.body?.assunto || 'Seu acesso ao SincoWeb').trim().substring(0, 150);
+        const mensagem = String(req.body?.mensagem || '').trim();
+        if (!EMAIL_RE.test(para) || para.length > 150) {
+            return res.status(400).json({ success: false, message: 'Informe um e-mail de destino válido.' });
+        }
+        if (mensagem.length < 3 || mensagem.length > 4000) {
+            return res.status(400).json({ success: false, message: 'Digite a mensagem (até 4000 caracteres).' });
+        }
+        try {
+            const s = await withCentral(async (conn) => {
+                const [r] = await conn.execute("SELECT id, status FROM solicitacoes_cadastro WHERE id = ?", [req.params.id]);
+                return r[0];
+            });
+            if (!s) return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
+            if (s.status !== 'APROVADA') return res.status(409).json({ success: false, message: 'O e-mail só pode ser enviado para pedidos aprovados.' });
+
+            const html = mensagem.split(/\r?\n/).map(l => (l.trim() ? `<p style="margin:0 0 8px">${esc(l)}</p>` : '<br>')).join('');
+            const mail = await enviarEmail(para, assunto, html);
+            if (!mail.enviado) {
+                return res.status(502).json({ success: false, message: `Não foi possível enviar o e-mail: ${mail.erro}` });
+            }
+            await withCentral(async (conn) => {
+                await conn.execute('UPDATE solicitacoes_cadastro SET email_credenciais_enviado = 1, observacao = NULL WHERE id = ?', [s.id]);
+            });
+            res.json({ success: true, message: `E-mail enviado para ${para}.` });
+        } catch (err) {
+            console.error('[Cadastro] Erro ao enviar e-mail manual:', err);
+            res.status(500).json({ success: false, message: 'Erro ao enviar e-mail: ' + err.message });
         }
     });
 

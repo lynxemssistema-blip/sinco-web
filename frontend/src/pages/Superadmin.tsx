@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
 import { Database, Save, AlertTriangle, ShieldCheck, RefreshCcw, Server, Users, Plus, GitCompare, ArrowRight, CheckCircle, Code, LogOut, XCircle, Search, X, Trash2, Monitor } from 'lucide-react';
 import { useToast } from '../contexts/ToastContext';
@@ -62,10 +62,17 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  id: number; nome_empresa: string; responsavel?: string; email: string; telefone?: string; cnpj?: string;
  status: 'PENDENTE' | 'APROVADA' | 'REJEITADA' | 'AGUARDANDO_BANCO' | 'DUPLICADA' | 'PROCESSANDO'; email_confirmado: number; login_criado?: string;
  email_credenciais_enviado: number; observacao?: string; criado_em: string;
+ tentativa_conexao?: { host: string; banco: string; usuario: string; senha: string };
  }
  const [solicitacoes, setSolicitacoes] = useState<Solicitacao[]>([]);
  const [smtpOk, setSmtpOk] = useState(true);
  const [loadingSolic, setLoadingSolic] = useState(false);
+ const [showSmtpAviso, setShowSmtpAviso] = useState(true);
+ const [showTenantForm, setShowTenantForm] = useState(true);
+ const [emailModal, setEmailModal] = useState<{ s: Solicitacao; para: string; assunto: string; mensagem: string } | null>(null);
+ const [enviandoEmail, setEnviandoEmail] = useState(false);
+ const [emailSucesso, setEmailSucesso] = useState<string | null>(null);
+ const emailCloseTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
  const [solicitacaoAtiva, setSolicitacaoAtiva] = useState<Solicitacao | null>(null);
 
  useEffect(() => {
@@ -295,6 +302,27 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  // eslint-disable-next-line react-hooks/exhaustive-deps
  }, [isAuthenticated, activeTab]);
 
+ // Carrega os pedidos ao autenticar e atualiza a cada 60s (para manter a aba colorida enquanto houver pendências)
+ useEffect(() => {
+ if (!isAuthenticated) return;
+ fetchSolicitacoes();
+ const t = setInterval(() => fetchSolicitacoes(), 60000);
+ return () => clearInterval(t);
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ }, [isAuthenticated]);
+
+ // Aviso de SMTP: exibido por 15 segundos ao abrir a aba e some sozinho
+ useEffect(() => {
+ if (activeTab !== 'solicitacoes') return;
+ setShowSmtpAviso(true);
+ const t = setTimeout(() => setShowSmtpAviso(false), 15000);
+ return () => clearTimeout(t);
+ }, [activeTab]);
+
+ // Pedidos ainda não incluídos/prontos para uso: a aba fica colorida até todos serem concluídos
+ const pendentes = solicitacoes.filter(x => ['PENDENTE', 'AGUARDANDO_BANCO', 'PROCESSANDO'].includes(x.status));
+ const temPendentes = pendentes.length > 0;
+
  const excluirSolicitacao = async (s: Solicitacao) => {
  const aviso = s.status === 'APROVADA'
  ? `Excluir o registro do pedido de "${s.nome_empresa}"?\n\nAtenção: o banco e o login já criados para este cliente NÃO serão apagados, apenas o registro do pedido.`
@@ -315,6 +343,55 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  } catch {
  addToast({ type: 'error', message: 'Erro ao excluir pedido' });
  }
+ };
+
+ const abrirEmailModal = (s: Solicitacao) => {
+ const mensagem =
+ `Olá${s.responsavel ? ', ' + s.responsavel : ''}!\n\n` +
+ `O cadastro da empresa ${s.nome_empresa} foi concluído no SincoWeb.\n\n` +
+ `Endereço: ${window.location.origin}\n` +
+ `Login: ${s.login_criado || ''}\n` +
+ `Senha provisória: Admin\n\n` +
+ `No primeiro acesso será solicitada a troca da senha.\n\n` +
+ `Atenciosamente,`;
+ setEmailModal({ s, para: s.email, assunto: 'Seu acesso ao SincoWeb', mensagem });
+ if (emailCloseTimer.current) clearTimeout(emailCloseTimer.current);
+ setEmailSucesso(null);
+ };
+
+ const enviarEmailManual = async () => {
+ if (!emailModal) return;
+ const token = localStorage.getItem('superadmin_token');
+ setEnviandoEmail(true);
+ try {
+ const res = await fetch(`/api/admin/solicitacoes/${emailModal.s.id}/enviar-email`, {
+ method: 'POST',
+ headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
+ body: JSON.stringify({ para: emailModal.para, assunto: emailModal.assunto, mensagem: emailModal.mensagem })
+ });
+ const data = await res.json();
+ if (data.success) {
+ // Exibe o êxito por 3 segundos e fecha a tela de envio automaticamente
+ setEmailSucesso(data.message || 'E-mail enviado com sucesso!');
+ fetchSolicitacoes();
+ if (emailCloseTimer.current) clearTimeout(emailCloseTimer.current);
+ emailCloseTimer.current = setTimeout(() => {
+ setEmailModal(null);
+ setEmailSucesso(null);
+ }, 3000);
+ } else {
+ addToast({ type: 'error', message: data.message });
+ }
+ } catch {
+ addToast({ type: 'error', message: 'Erro ao enviar e-mail' });
+ } finally {
+ setEnviandoEmail(false);
+ }
+ };
+
+ const abrirNoMeuEmail = () => {
+ if (!emailModal) return;
+ window.location.href = `mailto:${encodeURIComponent(emailModal.para)}?subject=${encodeURIComponent(emailModal.assunto)}&body=${encodeURIComponent(emailModal.mensagem)}`;
  };
 
  const reprocessarSolicitacao = async (s: Solicitacao) => {
@@ -341,6 +418,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  const iniciarAprovacao = (s: Solicitacao) => {
  setSolicitacaoAtiva(s);
  setNewTenant(prev => ({ ...prev, nome_cliente: s.nome_empresa }));
+ setShowTenantForm(true);
  setActiveTab('tenants');
  addToast({ type: 'info', message: `Informe os dados do banco (UOL) de "${s.nome_empresa}" e clique em Cadastrar e Inicializar.` });
  };
@@ -780,8 +858,8 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <button onClick={() => setActiveTab('tenants')} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${activeTab === 'tenants' ? 'bg-white text-[#32423D] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
  <div className="flex items-center justify-center gap-2"><Server size={14} /> Gestão de Bancos</div>
  </button>
- <button onClick={() => { setActiveTab('solicitacoes'); fetchSolicitacoes(); }} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${activeTab === 'solicitacoes' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
- <div className="flex items-center justify-center gap-2"><Plus size={14} /> Solicitações de Cadastro{solicitacoes.filter(x => x.status === 'PENDENTE').length > 0 ? ` (${solicitacoes.filter(x => x.status === 'PENDENTE').length})` : ''}</div>
+ <button onClick={() => { setActiveTab('solicitacoes'); fetchSolicitacoes(); }} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${temPendentes ? (activeTab === 'solicitacoes' ? 'bg-amber-200 text-amber-900 shadow-sm ring-2 ring-amber-400 font-bold' : 'bg-amber-100 text-amber-900 ring-1 ring-amber-300 font-bold animate-pulse hover:bg-amber-200') : (activeTab === 'solicitacoes' ? 'bg-white text-emerald-700 shadow-sm' : 'text-gray-500 hover:text-gray-700')}`}>
+ <div className="flex items-center justify-center gap-2"><Plus size={14} /> Solicitações de Cadastro{temPendentes ? ` (${pendentes.length})` : ''}</div>
  </button>
  <button onClick={() => setActiveTab('users')} className={`flex-1 min-w-[150px] py-2.5 text-xs font-medium rounded-lg transition-all ${activeTab === 'users' ? 'bg-white text-[#32423D] shadow-sm' : 'text-gray-500 hover:text-gray-700'}`}>
  <div className="flex items-center justify-center gap-2"><Users size={14} /> Usuários Globais</div>
@@ -797,6 +875,58 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </button>
  </div>
 
+ {emailModal && (
+ <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !enviandoEmail && !emailSucesso && setEmailModal(null)}>
+ <div className="relative bg-white rounded-lg shadow-xl w-full max-w-xl p-5" onClick={e => e.stopPropagation()}>
+ {(enviandoEmail || emailSucesso) && (
+ <div className="absolute inset-0 z-10 bg-white/95 rounded-lg flex flex-col items-center justify-center gap-3 text-center px-6">
+ {enviandoEmail ? (
+ <>
+ <RefreshCcw className="animate-spin text-[#32423D]" size={40} />
+ <p className="text-sm font-semibold text-gray-700">Enviando e-mail, aguarde...</p>
+ </>
+ ) : (
+ <>
+ <CheckCircle className="text-emerald-600" size={44} />
+ <p className="text-sm font-semibold text-emerald-700">{emailSucesso}</p>
+ <p className="text-xs text-gray-400">Esta janela fecha automaticamente em 3 segundos.</p>
+ </>
+ )}
+ </div>
+ )}
+ <div className="flex items-center justify-between mb-3">
+ <h3 className="text-base font-semibold text-gray-800">E-mail ao cliente — {emailModal.s.nome_empresa}</h3>
+ <button type="button" onClick={() => setEmailModal(null)} title="Fechar" className="p-1.5 rounded hover:bg-gray-100 text-gray-500"><X size={16} /></button>
+ </div>
+ <div className="space-y-3 text-xs">
+ <div>
+ <label className="block font-semibold text-gray-600 mb-1">Para (e-mail)</label>
+ <input type="email" value={emailModal.para} onChange={e => setEmailModal({ ...emailModal, para: e.target.value })} className="w-full border p-2 rounded" />
+ </div>
+ <div>
+ <label className="block font-semibold text-gray-600 mb-1">Assunto</label>
+ <input type="text" value={emailModal.assunto} onChange={e => setEmailModal({ ...emailModal, assunto: e.target.value })} className="w-full border p-2 rounded" maxLength={150} />
+ </div>
+ <div>
+ <label className="block font-semibold text-gray-600 mb-1">Mensagem</label>
+ <textarea value={emailModal.mensagem} onChange={e => setEmailModal({ ...emailModal, mensagem: e.target.value })} rows={10} className="w-full border p-2 rounded font-mono" maxLength={4000} />
+ <p className="mt-1 text-amber-700">Se o cliente já trocou a senha provisória, remova da mensagem a linha da senha.</p>
+ </div>
+ {!smtpOk && (
+ <p className="p-2 rounded bg-amber-50 border border-amber-200 text-amber-900">Envio pelo sistema indisponível (SMTP não configurado). Use <strong>Abrir no meu e-mail</strong> para enviar pelo seu programa de e-mail.</p>
+ )}
+ </div>
+ <div className="flex flex-wrap justify-end gap-2 mt-4">
+ <button type="button" onClick={() => setEmailModal(null)} className="px-3.5 py-2 text-xs font-semibold rounded border border-gray-300 hover:bg-gray-50">Fechar</button>
+ <button type="button" onClick={abrirNoMeuEmail} disabled={!emailModal.para} className="px-3.5 py-2 text-xs font-semibold rounded border border-[#32423D] text-[#32423D] hover:bg-gray-50 disabled:opacity-50">Abrir no meu e-mail</button>
+ <button type="button" onClick={enviarEmailManual} disabled={!smtpOk || enviandoEmail} title={smtpOk ? '' : 'SMTP não configurado'} className="px-3.5 py-2 text-xs font-semibold rounded bg-[#32423D] text-white hover:bg-[#32423D]/90 disabled:opacity-50 flex items-center gap-1.5">
+ {enviandoEmail ? <RefreshCcw className="animate-spin" size={13} /> : null} Enviar pelo sistema
+ </button>
+ </div>
+ </div>
+ </div>
+ )}
+
  {activeTab === 'solicitacoes' && (
  <div className="space-y-4 animate-fade-in">
  <div className="bg-white p-4 rounded-md shadow-sm border border-gray-200">
@@ -806,9 +936,13 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <RefreshCcw size={13} className={loadingSolic ? 'animate-spin' : ''} /> Atualizar
  </button>
  </div>
- {!smtpOk && (
- <div className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900">
+ {!smtpOk && showSmtpAviso && (
+ <div className="mb-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-900 flex items-start justify-between gap-3">
+ <span>
  <strong>Envio de e-mail não configurado</strong> (variáveis SMTP_HOST, SMTP_USER, SMTP_PASS e SMTP_FROM no servidor). Ao concluir um cadastro, o login e a senha serão exibidos aqui para você enviar manualmente ao cliente.
+ <span className="block mt-1 text-amber-700/70">Este aviso some sozinho em 15 segundos.</span>
+ </span>
+ <button type="button" onClick={() => setShowSmtpAviso(false)} title="Fechar aviso" className="text-amber-700 hover:text-amber-900"><X size={14} /></button>
  </div>
  )}
  <div className="overflow-x-auto">
@@ -831,7 +965,16 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <td className="p-2">{s.responsavel || '-'}{s.telefone ? <div className="text-gray-400">{s.telefone}</div> : null}</td>
  <td className="p-2">
  <span className={`px-2 py-0.5 rounded-full font-semibold ${s.status === 'APROVADA' ? 'bg-emerald-100 text-emerald-800' : s.status === 'REJEITADA' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>{s.status === 'AGUARDANDO_BANCO' ? 'AGUARDANDO BANCO' : s.status}</span>
- {(s.status === 'AGUARDANDO_BANCO' || s.status === 'DUPLICADA') && s.observacao && <div className="text-gray-500 mt-1 max-w-[220px] whitespace-normal">{s.observacao}</div>}
+ {(s.status === 'AGUARDANDO_BANCO' || s.status === 'DUPLICADA') && s.observacao && <div className="text-gray-500 mt-1 max-w-[260px] whitespace-normal">{s.observacao}</div>}
+ {s.tentativa_conexao && (
+ <div className="mt-1.5 p-1.5 rounded bg-gray-50 border border-gray-200 text-[11px] text-gray-600 max-w-[260px] whitespace-normal font-mono leading-snug">
+ <div className="font-sans font-semibold text-gray-700 mb-0.5">Dados usados na conexão:</div>
+ <div>host: {s.tentativa_conexao.host}</div>
+ <div>banco: {s.tentativa_conexao.banco}</div>
+ <div>usuário: {s.tentativa_conexao.usuario}</div>
+ <div>senha: <span className="select-all">{s.tentativa_conexao.senha}</span></div>
+ </div>
+ )}
  {s.status === 'APROVADA' && !s.email_credenciais_enviado && <div className="text-amber-600 mt-1">e-mail não enviado</div>}
  </td>
  <td className="p-2">{s.login_criado || '-'}</td>
@@ -843,6 +986,9 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <button onClick={() => iniciarAprovacao(s)} className="px-2.5 py-1.5 rounded border border-gray-300 font-semibold hover:bg-gray-50">Banco manual</button>
  <button onClick={() => rejeitarSolicitacao(s)} className="px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 font-semibold hover:bg-amber-50">Rejeitar</button>
  </>
+ )}
+ {s.status === 'APROVADA' && (
+ <button onClick={() => abrirEmailModal(s)} title="Enviar e-mail ao cliente com os dados do cadastro" className="px-2.5 py-1.5 rounded border border-emerald-300 text-emerald-700 font-semibold hover:bg-emerald-50 flex items-center gap-1">✉ E-mail</button>
  )}
  <button onClick={() => excluirSolicitacao(s)} disabled={s.status === 'APROVADA'} title={s.status === 'APROVADA' ? 'Pedido aprovado: não pode ser excluído' : 'Excluir este pedido de inclusão'} className="px-2.5 py-1.5 rounded border border-red-300 text-red-600 font-semibold hover:bg-red-50 flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"><Trash2 size={12} /> Excluir</button>
  </div>
@@ -868,8 +1014,17 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </div>
  )}
  {/* Add Tenant Form */}
+ {!showTenantForm && (
+ <button onClick={() => setShowTenantForm(true)} className="px-3.5 py-2 text-xs font-semibold rounded border border-[#32423D] text-[#32423D] bg-white hover:bg-gray-50 flex items-center gap-1.5">
+ <Plus size={14} /> Cadastrar novo banco de cliente
+ </button>
+ )}
+ {showTenantForm && (
  <div className="bg-white p-4 rounded-md shadow-sm border border-gray-200">
- <h3 className="text-base font-semibold mb-3 flex items-center gap-2 text-gray-800"><Plus size={15} className="text-[#32423D]" /> Cadastrar Novo Banco de Cliente</h3>
+ <div className="flex items-center justify-between mb-3">
+ <h3 className="text-base font-semibold flex items-center gap-2 text-gray-800"><Plus size={15} className="text-[#32423D]" /> Cadastrar Novo Banco de Cliente</h3>
+ <button type="button" onClick={() => setShowTenantForm(false)} title="Fechar" aria-label="Fechar" className="p-1.5 rounded hover:bg-gray-100 text-gray-500 hover:text-gray-800"><X size={16} /></button>
+ </div>
  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
  <input placeholder="Nome do Cliente *" className="border p-2 rounded text-xs" value={newTenant.nome_cliente} onChange={e => setNewTenant({ ...newTenant, nome_cliente: e.target.value })} />
  <input placeholder="Host (ex: cliente.mysql.uhserver.com) *" className="border p-2 rounded text-xs" value={newTenant.db_host} onChange={e => setNewTenant({ ...newTenant, db_host: e.target.value })} />
@@ -920,6 +1075,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  )}
  </div>
  </div>
+ )}
  
  {/* Search + Bulk Actions */}
  <div className="flex items-center gap-3 mb-4">
