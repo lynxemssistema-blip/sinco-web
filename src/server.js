@@ -3012,6 +3012,52 @@ app.delete('/api/admin/databases/:id', authenticateAdmin, async (req, res) => {
     }
 });
 
+// Remove automaticamente os cards cujo banco foi excluído na UOL.
+// Só remove com evidência definitiva (banco inexistente ou host sem DNS, confirmado 2x) e
+// aborta se a própria rede/DNS local estiver instável, para nunca apagar cards por falha transitória.
+async function removerBancosInexistentes() {
+    const dns = require('dns').promises;
+    try { await dns.lookup(CENTRAL_DB_CONFIG.host); } catch (e) { return { removidos: [], abortado: 'DNS local indisponível' }; }
+
+    const [rows] = await pool.executeOnDefault('SELECT id, nome_cliente, db_host, db_user, db_pass, db_name, db_port FROM conexoes_bancos', []);
+    const sonda = async (t) => {
+        // Nunca remove o banco central/modelo
+        if (String(t.db_host).toLowerCase() === String(CENTRAL_DB_CONFIG.host).toLowerCase() &&
+            String(t.db_name).toLowerCase() === String(CENTRAL_DB_CONFIG.database).toLowerCase()) return false;
+        try {
+            const c = await mysql.createConnection({ host: t.db_host, user: t.db_user, password: t.db_pass, database: t.db_name, port: t.db_port || 3306, connectTimeout: 8000 });
+            await c.end();
+            return false;
+        } catch (e) {
+            return e.code === 'ER_BAD_DB_ERROR' || e.code === 'ENOTFOUND';
+        }
+    };
+    const removidos = [];
+    for (let i = 0; i < rows.length; i += 5) {
+        const lote = rows.slice(i, i + 5);
+        const res1 = await Promise.all(lote.map(sonda));
+        for (let j = 0; j < lote.length; j++) {
+            if (!res1[j]) continue;
+            if (!(await sonda(lote[j]))) continue; // confirmação
+            await pool.executeOnDefault('DELETE FROM conexoes_bancos WHERE id = ?', [lote[j].id]);
+            removidos.push(lote[j].nome_cliente || lote[j].db_name);
+            console.log(`[Tenant Sync] Card removido (banco inexistente na UOL): ${lote[j].nome_cliente} / ${lote[j].db_host}`);
+        }
+    }
+    return { removidos };
+}
+
+app.post('/api/admin/databases/sync-remote', authenticateAdmin, async (req, res) => {
+    try {
+        const r = await removerBancosInexistentes();
+        res.json({ success: true, ...r });
+    } catch (error) {
+        console.error('Error syncing databases:', error);
+        res.status(500).json({ success: false, message: 'Erro ao verificar bancos: ' + error.message });
+    }
+});
+
+
 // ── LOGIN AUDIT ────────────────────────────────────────────────────────────────
 // GET /api/admin/login-audit — Lista acessos das últimas 24h (padrão) ou período customizado
 app.get('/api/admin/login-audit', authenticateAdmin, async (req, res) => {
@@ -8399,7 +8445,7 @@ async function ensureOsUsuarioLiberacaoCol(poolRef) {
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ordemservico' AND COLUMN_NAME = 'UsuarioLiberacao'`
         );
         if (cols.length === 0) {
-            await poolRef.execute(`ALTER TABLE ordemservico ADD COLUMN UsuarioLiberacao VARCHAR(150) NULL`);
+            await poolRef.execute(`ALTER TABLE ordemservico ADD COLUMN UsuarioLiberacao TEXT NULL`);
             console.log("[OS] Coluna 'UsuarioLiberacao' adicionada em ordemservico.");
         }
         // Preenche as OS sem responsável com o conteúdo de CriadoPor (executa 1x por banco a cada inicialização)

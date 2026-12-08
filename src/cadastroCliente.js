@@ -28,6 +28,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const DB_PASS_PADRAO = process.env.TENANT_DB_DEFAULT_PASS || 'jHAzhFG848@yN@U';
 // Usuário padrão fixo do banco do cliente. Se TENANT_DB_DEFAULT_USER não for definido, usa o próprio nome do banco.
 const DB_USER_PADRAO = process.env.TENANT_DB_DEFAULT_USER || '';
+// Endereço público do sistema usado nos e-mails enviados aos clientes (nunca localhost/127.0.0.1)
+const URL_SISTEMA = process.env.PUBLIC_URL || 'https://sinco.lynxems.com.br';
 const DB_HOST_SUFIXO = process.env.TENANT_DB_HOST_SUFFIX || '.mysql.uhserver.com';
 
 function smtpConfigurado() {
@@ -281,7 +283,7 @@ module.exports = function registerCadastroCliente(app, deps) {
 
             const novoUsuario = await criarLoginInicial(central, s, banco, idConexao);
 
-            const urlSistema = (baseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
+            const urlSistema = (baseUrl || URL_SISTEMA).replace(/\/$/, '');
             const mail = await enviarEmail(s.email, 'Seu acesso ao SincoWeb', `
                 <p>Olá${s.responsavel ? ', ' + esc(s.responsavel) : ''}!</p>
                 <p>O ambiente da empresa <b>${esc(s.nome_empresa)}</b> foi criado no SincoWeb. Seus dados de acesso:</p>
@@ -364,6 +366,12 @@ module.exports = function registerCadastroCliente(app, deps) {
         if (!EMAIL_RE.test(mail) || mail.length > 150) {
             return res.status(400).json({ success: false, message: 'Informe um e-mail válido.' });
         }
+        if (String(telefone || '').replace(/\D/g, '').length < 10) {
+            return res.status(400).json({ success: false, message: 'Informe o telefone com DDD.' });
+        }
+        if (String(cnpj || '').replace(/\D/g, '').length !== 14) {
+            return res.status(400).json({ success: false, message: 'Informe um CNPJ válido (14 dígitos).' });
+        }
 
         try {
             const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').toString().split(',')[0].trim();
@@ -378,7 +386,7 @@ module.exports = function registerCadastroCliente(app, deps) {
                 return { id: ins.insertId, nome_empresa: empresa, responsavel: resp, email: mail };
             });
 
-            const baseUrl = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+            const baseUrl = URL_SISTEMA;
             const r = await provisionarSolicitacao(s, baseUrl);
 
             // Aviso ao administrador (não bloqueia nem falha o cadastro)
@@ -420,6 +428,11 @@ module.exports = function registerCadastroCliente(app, deps) {
     app.get('/api/admin/solicitacoes', authenticateAdmin, async (req, res) => {
         try {
             const rows = await withCentral(async (conn) => {
+                // Pedidos concluídos (APROVADA) são excluídos da tela após 5 minutos
+                await conn.execute(
+                    `DELETE FROM solicitacoes_cadastro
+                     WHERE status = 'APROVADA' AND COALESCE(concluido_em, criado_em) < (NOW() - INTERVAL 5 MINUTE)`
+                );
                 const [r] = await conn.execute(
                     `SELECT id, nome_empresa, responsavel, email, telefone, cnpj, status, email_confirmado,
                             id_conexao_banco, login_criado, email_credenciais_enviado, observacao, criado_em, concluido_em
@@ -454,7 +467,7 @@ module.exports = function registerCadastroCliente(app, deps) {
             });
             if (!s) return res.status(404).json({ success: false, message: 'Solicitação não encontrada ou já concluída.' });
 
-            const baseUrl = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+            const baseUrl = URL_SISTEMA;
             const r = await provisionarSolicitacao(s, baseUrl);
             if (!r.ok) {
                 return res.status(400).json({ success: false, message: r.motivo || 'Não foi possível criar o ambiente.' });
@@ -491,7 +504,7 @@ module.exports = function registerCadastroCliente(app, deps) {
                 if (cx.length === 0) return { erro: 404, msg: 'Banco informado não encontrado em conexoes_bancos.' };
 
                 const novo = await criarLoginInicial(central, s, cx[0], idConexao);
-                const urlSistema = (process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+                const urlSistema = (URL_SISTEMA).replace(/\/$/, '');
                 const mail = await enviarEmail(s.email, 'Seu acesso ao SincoWeb', `
                     <p>Olá${s.responsavel ? ', ' + esc(s.responsavel) : ''}!</p>
                     <p>O ambiente da empresa <b>${esc(s.nome_empresa)}</b> foi criado no SincoWeb. Seus dados de acesso:</p>

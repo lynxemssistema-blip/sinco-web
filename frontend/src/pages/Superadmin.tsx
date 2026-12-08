@@ -168,11 +168,28 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  const data = await res.json();
  if (data.success) {
  setTenants(data.data);
+ sincronizarBancosRemotos(token);
  }
- } catch {
+ } catch (error) {
  console.error('Error fetching tenants:', error);
  }
  };
+  // Remove cards cujo banco foi excluído na UOL (verifica no máx. 1x por minuto)
+  const ultimaSyncRef = useRef(0);
+  const sincronizarBancosRemotos = async (token: string) => {
+  if (Date.now() - ultimaSyncRef.current < 60000) return;
+  ultimaSyncRef.current = Date.now();
+  try {
+  const res = await fetch('/api/admin/databases/sync-remote', { method: 'POST', headers: { 'Authorization': `Bearer ${token}` } });
+  const data = await res.json();
+  if (data.success && data.removidos?.length) {
+  addToast({ type: 'info', message: `Banco excluído na UOL - card removido: ${data.removidos.join(', ')}` });
+  const r2 = await fetch('/api/admin/databases', { headers: { 'Authorization': `Bearer ${token}` } });
+  const d2 = await r2.json();
+  if (d2.success) setTenants(d2.data);
+  }
+  } catch { /* verificação silenciosa */ }
+  };
 
  const fetchUsers = async (token: string) => {
  try {
@@ -578,6 +595,21 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  }
  };
 
+  const handleToggleTenantStatus = async (tenant: any) => {
+  const token = localStorage.getItem('superadmin_token');
+  if (!token) return;
+  setLoading(true);
+  try {
+  const res = await fetch(`/api/admin/databases/${tenant.id}/toggle`, { method: 'PUT', headers: { 'Authorization': `Bearer ${token}` } });
+  const data = await res.json();
+  addToast({ type: data.success ? 'success' : 'error', message: data.message });
+  if (data.success) fetchTenants(token);
+  } catch {
+  addToast({ type: 'error', message: 'Erro ao alterar status do banco' });
+  } finally {
+  setLoading(false);
+  }
+  };
  // Access Tenant Handler
  const handleAccessTenant = async (tenant: Record<string, unknown>) => {
  if (!confirm(`Deseja acessar o sistema no ambiente: ${tenant.nome_cliente}?`)) return;
@@ -1045,6 +1077,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </label>
 
  <div className="flex items-center gap-2 ml-auto">
+ <button type="button" onClick={() => { setShowTenantForm(false); setSolicitacaoAtiva(null); }} disabled={loading} className="px-3.5 py-2 text-xs font-semibold rounded border border-red-200 bg-red-50 text-red-700 hover:bg-red-100 flex items-center gap-1.5 transition-colors disabled:opacity-50"><X size={13} /> Sair</button>
  <button
  type="button"
  onClick={handleTestTenantConnection}

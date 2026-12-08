@@ -285,30 +285,30 @@ export default function LoginPage() {
  <div className="space-y-1.5">
  <label className="text-xs font-bold text-foreground ml-1">Nome da empresa *</label>
  <div className="relative"><Building2 className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
- <input type="text" value={cadastro.nome_empresa} onChange={e => setCadastro({ ...cadastro, nome_empresa: e.target.value })} maxLength={150}
+ <input type="text" value={cadastro.nome_empresa} onChange={e => setCadastro({ ...cadastro, nome_empresa: e.target.value })} maxLength={150} required minLength={3}
  className="w-full pl-12 pr-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" /></div>
  </div>
  <div className="space-y-1.5">
  <label className="text-xs font-bold text-foreground ml-1">E-mail para receber o login e a senha *</label>
  <div className="relative"><Mail className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
- <input type="email" value={cadastro.email} onChange={e => setCadastro({ ...cadastro, email: e.target.value })} maxLength={150} autoComplete="email"
+ <input type="email" value={cadastro.email} onChange={e => setCadastro({ ...cadastro, email: e.target.value })} maxLength={150} autoComplete="email" required
  className="w-full pl-12 pr-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" /></div>
  </div>
  <div className="grid grid-cols-2 gap-3">
  <div className="space-y-1.5">
  <label className="text-xs font-bold text-foreground ml-1">Responsável *</label>
- <input type="text" value={cadastro.responsavel} onChange={e => setCadastro({ ...cadastro, responsavel: e.target.value })} maxLength={150}
+ <input type="text" value={cadastro.responsavel} onChange={e => setCadastro({ ...cadastro, responsavel: e.target.value })} maxLength={150} required minLength={3}
  className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
  </div>
  <div className="space-y-1.5">
- <label className="text-xs font-bold text-foreground ml-1">Telefone</label>
- <input type="tel" value={cadastro.telefone} onChange={e => setCadastro({ ...cadastro, telefone: e.target.value })} maxLength={30}
+ <label className="text-xs font-bold text-foreground ml-1">Telefone *</label>
+ <input type="tel" value={cadastro.telefone} onChange={e => setCadastro({ ...cadastro, telefone: e.target.value })} maxLength={30} required
  className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
  </div>
  </div>
  <div className="space-y-1.5">
- <label className="text-xs font-bold text-foreground ml-1">CNPJ</label>
- <input type="text" value={cadastro.cnpj} onChange={e => setCadastro({ ...cadastro, cnpj: e.target.value })} maxLength={20}
+ <label className="text-xs font-bold text-foreground ml-1">CNPJ *</label>
+ <input type="text" value={cadastro.cnpj} onChange={e => setCadastro({ ...cadastro, cnpj: e.target.value })} maxLength={20} required
  className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
  </div>
  {/* Campo isca anti-robô (invisível) */}
