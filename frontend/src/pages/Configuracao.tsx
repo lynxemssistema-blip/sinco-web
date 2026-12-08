@@ -34,6 +34,75 @@ export default function ConfiguracaoPage() {
  const [restringirApontamento, setRestringirApontamento] = useState('Não');
  const [mostrarPowerBuild, setMostrarPowerBuild] = useState('Não');
   const [enderecoSalvarCNHMotorista, setEnderecoSalvarCNHMotorista] = useState('');
+ const [enderecoPastaRaizOS, setEnderecoPastaRaizOS] = useState('');
+
+ // Agente de pastas (cria as pastas das OS na rede da empresa)
+ interface AgenteStatus {
+ configurado: boolean; conectado?: boolean; ultimoContato?: string | null; versaoAgente?: string | null; hostAgente?: string | null;
+ pendentes?: number; erros?: number; concluidos?: number;
+ ultimosPedidos?: { id_os: number | null; caminho: string; status: string; erro: string | null; criado_em: string }[];
+ }
+ const [agenteStatus, setAgenteStatus] = useState<AgenteStatus | null>(null);
+ const [chaveAgente, setChaveAgente] = useState('');
+ const [agenteLoading, setAgenteLoading] = useState(false);
+
+ const authHdr = () => ({ 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) });
+
+ const carregarAgente = async () => {
+ try {
+ const r = await fetch(`${API_BASE}/config/agente/status`, { headers: authHdr() });
+ const d = await r.json();
+ if (d.success) setAgenteStatus(d);
+ } catch { /* status é opcional */ }
+ };
+
+ const gerarChaveAgente = async () => {
+ if (agenteStatus?.configurado && !confirm('Gerar uma nova chave invalida a chave atual: o agente instalado deixará de funcionar até você atualizar o config.json dele. Continuar?')) return;
+ setAgenteLoading(true);
+ try {
+ const r = await fetch(`${API_BASE}/config/agente/chave`, { method: 'POST', headers: authHdr() });
+ const d = await r.json();
+ if (d.success) {
+ setChaveAgente(d.chave);
+ carregarAgente();
+ } else {
+ addToast({ type: 'error', title: 'Erro', message: d.message || 'Não foi possível gerar a chave' });
+ }
+ } catch {
+ addToast({ type: 'error', title: 'Erro', message: 'Erro ao gerar a chave do agente' });
+ } finally {
+ setAgenteLoading(false);
+ }
+ };
+
+ const reenviarPedidosAgente = async () => {
+ try {
+ const r = await fetch(`${API_BASE}/config/agente/reprocessar`, { method: 'POST', headers: authHdr() });
+ const d = await r.json();
+ addToast({ type: d.success ? 'info' : 'error', title: 'Agente de pastas', message: d.message });
+ carregarAgente();
+ } catch {
+ addToast({ type: 'error', title: 'Erro', message: 'Erro ao reenviar pedidos' });
+ }
+ };
+
+ const removerAgente = async () => {
+ if (!confirm('Remover o agente? As pastas das OS voltarão a ser criadas no servidor do sistema (não na rede da empresa).')) return;
+ try {
+ const r = await fetch(`${API_BASE}/config/agente`, { method: 'DELETE', headers: authHdr() });
+ const d = await r.json();
+ addToast({ type: d.success ? 'info' : 'error', title: 'Agente de pastas', message: d.message });
+ setChaveAgente('');
+ carregarAgente();
+ } catch {
+ addToast({ type: 'error', title: 'Erro', message: 'Erro ao remover o agente' });
+ }
+ };
+
+ useEffect(() => {
+ carregarAgente();
+ // eslint-disable-next-line react-hooks/exhaustive-deps
+ }, [token]);
  const [permitirRealizadoSemPlanejamento, setPermitirRealizadoSemPlanejamento] = useState(getDefaultPermitirRealizado); // padrão: depende do banco
  const DEFAULT_PROCESSOS_VISIVEIS = ['corte', 'dobra', 'solda', 'pintura', 'montagem', 'medicao', 'isometrico', 'engenharia', 'aprovacao', 'acabamento', 'expedicao'];
  const [processosVisiveis, setProcessosVisiveis] = useState<string[]>(DEFAULT_PROCESSOS_VISIVEIS);
@@ -101,6 +170,7 @@ export default function ConfiguracaoPage() {
  if (data.success) {
  setRestringirApontamento(data.config.RestringirApontamentoSemSaldoAnterior || 'Não');
           setEnderecoSalvarCNHMotorista(data.config.EnderecoSalvarCNHMotorista || '');
+ setEnderecoPastaRaizOS(data.config.EnderecoPastaRaizOS || '');
  // Padrão depende do banco: lynxlocal/amceletrica=Desbloqueado, outros=Bloqueado
  setPermitirRealizadoSemPlanejamento(data.config.PermitirRealizadoSemPlanejamento ?? getDefaultPermitirRealizado());
  if (data.config.ProcessosVisiveis) {
@@ -284,6 +354,22 @@ export default function ConfiguracaoPage() {
          return;
      }
  }
+ // Caminho raiz das pastas das OS: avisa se o servidor não alcança o caminho, mas não impede de salvar
+ if (enderecoPastaRaizOS) {
+     try {
+         const valOs = await fetch(`${API_BASE}/config/validar-caminho`, {
+             method: 'POST',
+             headers: { 'Content-Type': 'application/json', ...(token ? { 'Authorization': `Bearer ${token}` } : {}) },
+             body: JSON.stringify({ caminho: enderecoPastaRaizOS })
+         });
+         const valOsData = await valOs.json();
+         if (!valOsData.success) {
+             addToast({ type: 'warning', title: 'Atenção', message: 'O servidor não conseguiu acessar a pasta raiz das OS informada. O caminho foi salvo, mas as pastas só serão criadas se o servidor alcançar esse local.' });
+         }
+     } catch {
+         /* validação opcional */
+     }
+ }
  // 1. Salva preferências no localStorage (sempre, como fallback robusto)
  saveLocalPrefs({ 
  planoCorteFiltroDC, 
@@ -309,7 +395,8 @@ export default function ConfiguracaoPage() {
  processosVisiveis: JSON.stringify(processosVisiveis),
  maxRegistros,
  permitirRealizadoSemPlanejamento,
- enderecoSalvarCNHMotorista
+ enderecoSalvarCNHMotorista,
+ enderecoPastaRaizOS
  })
  });
  const data = await res.json();
@@ -783,7 +870,90 @@ export default function ConfiguracaoPage() {
    </div>
  </div>
 
-  {/* Salvar Regras - bottom of all rule settings */}
+ {/* Caminho raiz das pastas das OS */}
+ <div className="flex flex-col p-4 border rounded-lg hover:bg-gray-50 transition-colors mt-4 border-l-4 border-l-blue-400">
+ <div>
+ <h3 className="font-medium text-gray-900">Caminho raiz das pastas das Ordens de Serviço</h3>
+ <p className="text-xs text-gray-500 mt-1 max-w-xl mb-3">
+ Ao criar uma OS, o sistema cria a pasta <code>OS_00001</code> (com as subpastas DXF, PDF, DFT, PUNC, LASER, Projeto, PEÇAS DE ESTOQUE e LXDS) dentro deste caminho. Informe uma pasta na rede ou no servidor que o sistema consiga acessar (ex: <code>Z:\\ORDEM_SERVICO</code> ou <code>\\\\servidor\\os</code>). Se ficar em branco, a pasta da OS não é criada.
+ </p>
+ </div>
+ <div className="w-full">
+ <input
+ type="text"
+ value={enderecoPastaRaizOS}
+ onChange={(e) => setEnderecoPastaRaizOS(e.target.value)}
+ className="w-full pl-3 pr-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#32423D] focus:border-transparent outline-none transition-all text-sm"
+ placeholder="Ex: Z:\\ORDEM_SERVICO"
+ />
+ </div>
+ </div>
+
+ {/* Agente de pastas: cria as pastas na rede da empresa (home office / nuvem) */}
+ <div className="flex flex-col p-4 border rounded-lg mt-4 border-l-4 border-l-purple-400">
+ <div className="flex items-start justify-between gap-3 flex-wrap">
+ <div>
+ <h3 className="font-medium text-gray-900">Agente de pastas (servidor da empresa)</h3>
+ <p className="text-xs text-gray-500 mt-1 max-w-xl">
+ O sistema roda na nuvem e não alcança a rede da sua empresa. Instale o <strong>agente</strong> num computador/servidor da empresa (que fique ligado e acesse a pasta raiz acima): ele cria as pastas das OS na rede, mesmo que quem criou a OS esteja em home office.
+ Com o agente instalado, as pastas deixam de ser criadas no servidor do sistema.
+ </p>
+ </div>
+ <span className={`text-xs font-semibold px-2.5 py-1 rounded-full ${!agenteStatus?.configurado ? 'bg-gray-100 text-gray-600' : agenteStatus.conectado ? 'bg-emerald-100 text-emerald-700' : 'bg-amber-100 text-amber-800'}`}>
+ {!agenteStatus?.configurado ? 'Não configurado' : agenteStatus.conectado ? '● Conectado' : '○ Desconectado'}
+ </span>
+ </div>
+
+ {agenteStatus?.configurado && (
+ <div className="mt-3 text-xs text-gray-600 grid grid-cols-2 md:grid-cols-4 gap-2">
+ <div className="p-2 bg-gray-50 rounded border">Último contato:<div className="font-semibold text-gray-800">{agenteStatus.ultimoContato ? new Date(agenteStatus.ultimoContato).toLocaleString('pt-BR') : 'nunca'}</div></div>
+ <div className="p-2 bg-gray-50 rounded border">Computador:<div className="font-semibold text-gray-800">{agenteStatus.hostAgente || '-'}{agenteStatus.versaoAgente ? ` (v${agenteStatus.versaoAgente})` : ''}</div></div>
+ <div className="p-2 bg-gray-50 rounded border">Pendentes:<div className="font-semibold text-gray-800">{agenteStatus.pendentes ?? 0}</div></div>
+ <div className="p-2 bg-gray-50 rounded border">Com erro / criadas:<div className="font-semibold text-gray-800">{agenteStatus.erros ?? 0} / {agenteStatus.concluidos ?? 0}</div></div>
+ </div>
+ )}
+
+ {agenteStatus?.configurado && agenteStatus.ultimosPedidos && agenteStatus.ultimosPedidos.length > 0 && (
+ <div className="mt-3 text-xs">
+ <div className="font-semibold text-gray-700 mb-1">Últimos pedidos de pasta</div>
+ <ul className="space-y-1">
+ {agenteStatus.ultimosPedidos.map((p, i) => (
+ <li key={i} className="flex items-center gap-2 text-gray-600">
+ <span className={`px-1.5 py-0.5 rounded font-semibold ${p.status === 'CONCLUIDO' ? 'bg-emerald-100 text-emerald-700' : p.status === 'ERRO' ? 'bg-red-100 text-red-700' : 'bg-amber-100 text-amber-800'}`}>{p.status === 'EM_ANDAMENTO' ? 'AGUARDANDO' : p.status}</span>
+ <span className="truncate">{p.caminho}</span>
+ {p.erro && <span className="text-red-600 truncate">— {p.erro}</span>}
+ </li>
+ ))}
+ </ul>
+ </div>
+ )}
+
+ {chaveAgente && (
+ <div className="mt-3 p-3 bg-purple-50 border border-purple-200 rounded-lg text-xs">
+ <div className="font-semibold text-purple-900 mb-1">Chave do agente (copie agora — não será exibida novamente):</div>
+ <div className="flex items-center gap-2">
+ <code className="flex-1 p-2 bg-white border rounded break-all select-all">{chaveAgente}</code>
+ <button type="button" onClick={() => { navigator.clipboard?.writeText(chaveAgente); addToast({ type: 'info', title: 'Copiada', message: 'Chave copiada para a área de transferência.' }); }} className="px-3 py-2 rounded border border-purple-300 text-purple-800 font-semibold hover:bg-purple-100">Copiar</button>
+ </div>
+ <p className="mt-2 text-purple-900/80">Coloque esta chave no arquivo <code>config.json</code> do agente (campo <code>chave</code>) junto com o endereço do sistema: <code>{window.location.origin}</code></p>
+ </div>
+ )}
+
+ <div className="mt-3 flex flex-wrap gap-2">
+ <button type="button" onClick={gerarChaveAgente} disabled={agenteLoading} className="px-3.5 py-2 text-xs font-semibold rounded bg-[#32423D] text-white hover:bg-[#32423D]/90 disabled:opacity-50">
+ {agenteStatus?.configurado ? 'Gerar nova chave' : 'Gerar chave do agente'}
+ </button>
+ <button type="button" onClick={carregarAgente} className="px-3.5 py-2 text-xs font-semibold rounded border border-gray-300 hover:bg-gray-50">Atualizar status</button>
+ {!!agenteStatus?.erros && (
+ <button type="button" onClick={reenviarPedidosAgente} className="px-3.5 py-2 text-xs font-semibold rounded border border-amber-300 text-amber-800 hover:bg-amber-50">Reenviar pedidos com erro</button>
+ )}
+ {agenteStatus?.configurado && (
+ <button type="button" onClick={removerAgente} className="px-3.5 py-2 text-xs font-semibold rounded border border-red-300 text-red-600 hover:bg-red-50">Remover agente</button>
+ )}
+ </div>
+ </div>
+
+ {/* Salvar Regras - bottom of all rule settings */}
   <div className="mt-6 mb-2 flex justify-end">
     <button onClick={handleSaveRegras} className="flex items-center gap-2 bg-[#32423D] text-[#E0E800] px-4 py-2 rounded-lg font-bold hover:bg-[#2a3833] transition-colors shadow-lg shadow-[#32423D]/20">
       <Save size={15} /> Salvar Regras

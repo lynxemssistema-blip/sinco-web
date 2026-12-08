@@ -52,3 +52,8 @@ _check.txt
 
 # Diret√≥rio de scripts de rascunho
 scratch/
+
+# Agente de pastas: execut·vel gerado, chave e log locais
+agente/dist/
+agente/config.json
+agente/agente.log*

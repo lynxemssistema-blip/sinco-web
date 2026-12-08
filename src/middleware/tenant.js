@@ -19,6 +19,7 @@ const tenantMiddleware = async (req, res, next) => {
         pathStr.includes('/api/login') ||
         pathStr.includes('/api/admin/login') ||
         pathStr.startsWith('/api/cadastro/') ||
+        pathStr.startsWith('/api/agente/') ||
         pathStr.includes('/api/test-tag-os') ||
         pathStr.includes('public')
     ) {

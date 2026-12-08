@@ -2493,6 +2493,9 @@ const authenticateAdmin = (req, res, next) => {
 // Cadastro de novos clientes (solicitação pública, aprovação do SuperAdmin, troca de senha no 1º acesso)
 require('./cadastroCliente')(app, { CENTRAL_DB_CONFIG, authenticateAdmin, pool, jwt, JWT_SECRET, criarBancoTenant });
 
+// Agente de pastas: cria as pastas das OS no servidor/rede da empresa (fila + rotas do agente)
+const agentePastas = require('./agentePastas')(app, { CENTRAL_DB_CONFIG });
+
 // Admin Check Auth Route for Frontend
 app.get('/api/admin/check-auth', authenticateAdmin, (req, res) => {
     res.json({ success: true, message: 'Sessão válida', user: req.adminUser });
@@ -8314,17 +8317,34 @@ app.post('/api/ordemservico', tenantMiddleware, async (req, res) => {
         );
         const novoId = result.insertId;
 
-        // Busca o endereço base da OS na configuração do sistema (ignora valor do frontend)
+        // Caminho base das OS: configurado na tela Configurações (coluna EnderecoPastaRaizOS da empresa);
+        // bancos antigos podem ter o valor como chave/valor. Nunca herda o caminho do lynxlocal.
         let enderecoBase = '';
         try {
-            const [cfgRows] = await req.tenantDbPool.execute(
-                "SELECT valor FROM configuracaosistema WHERE chave = 'EnderecoPastaRaizOS' LIMIT 1"
+            const [colRows] = await req.tenantDbPool.execute(
+                `SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'configuracaosistema' AND COLUMN_NAME = 'EnderecoPastaRaizOS'`
             );
-            if (cfgRows.length > 0 && cfgRows[0].valor) {
-                enderecoBase = cfgRows[0].valor.trim();
+            if (colRows.length > 0) {
+                const [cfgCol] = await req.tenantDbPool.execute(
+                    "SELECT EnderecoPastaRaizOS FROM configuracaosistema WHERE EnderecoPastaRaizOS IS NOT NULL AND TRIM(EnderecoPastaRaizOS) <> '' LIMIT 1"
+                );
+                if (cfgCol.length > 0) enderecoBase = String(cfgCol[0].EnderecoPastaRaizOS).trim();
             }
         } catch (cfgErr) {
-            console.warn('[CriarOS] Não foi possível buscar EnderecoPastaRaizOS:', cfgErr.message);
+            console.warn('[CriarOS] Não foi possível ler EnderecoPastaRaizOS (coluna):', cfgErr.message);
+        }
+        if (!enderecoBase) {
+            try {
+                const [cfgRows] = await req.tenantDbPool.execute(
+                    "SELECT valor FROM configuracaosistema WHERE chave = 'EnderecoPastaRaizOS' LIMIT 1"
+                );
+                if (cfgRows.length > 0 && cfgRows[0].valor) {
+                    enderecoBase = cfgRows[0].valor.trim();
+                }
+            } catch (cfgErr) {
+                console.warn('[CriarOS] Não foi possível buscar EnderecoPastaRaizOS:', cfgErr.message);
+            }
         }
 
         if (enderecoBase) {
@@ -8341,12 +8361,15 @@ app.post('/api/ordemservico', tenantMiddleware, async (req, res) => {
                 [novoEndereco, novoId]
             );
 
-            // Cria fisicamente a pasta e subpastas
-            try {
+            // Cria a pasta e subpastas: pelo agente da empresa (fila) quando houver; senão, no servidor do sistema
+            const subdirs = ['DXF', 'PDF', 'DFT', 'PUNC', 'LASER', 'Projeto', 'PEÇAS DE ESTOQUE', 'LXDS'];
+            const viaAgente = await agentePastas.enfileirarPasta(req.tenantUser?.dbName, { idOs: novoId, caminho: novoEndereco, subpastas: subdirs });
+            if (viaAgente) {
+                console.log(`[CriarOS] Pasta da OS ${novoId} enviada ao agente da empresa: ${novoEndereco}`);
+            } else try {
                 const fsp = require('fs/promises');
                 const p = require('path');
                 await fsp.mkdir(novoEndereco, { recursive: true });
-                const subdirs = ['DXF', 'PDF', 'DFT', 'PUNC', 'LASER', 'Projeto', 'PEÇAS DE ESTOQUE', 'LXDS'];
                 for (const sd of subdirs) {
                     await fsp.mkdir(p.join(novoEndereco, sd), { recursive: true }).catch(() => {});
                 }
@@ -13694,7 +13717,8 @@ async function ensureConfigColumns(poolRef) {
         { name: 'MaxRegistros',                         def: `INT DEFAULT 500` },
         { name: 'MenuStructure',                        def: `LONGTEXT DEFAULT NULL` },
         { name: 'PermitirRealizadoSemPlanejamento',     def: `VARCHAR(10) DEFAULT 'Sim'` },
-        { name: 'EnderecoSalvarCNHMotorista',           def: `VARCHAR(255) DEFAULT ''` }
+        { name: 'EnderecoSalvarCNHMotorista',           def: `VARCHAR(255) DEFAULT ''` },
+        { name: 'EnderecoPastaRaizOS',                  def: `VARCHAR(255) DEFAULT ''` }
     ];
 
     // 1. Garante que a tabela existe com estrutura mínima (seguro em qualquer banco)
@@ -13759,9 +13783,17 @@ app.get('/api/config', tenantMiddleware, async (req, res) => {
             // Banco ativo tem configuração própria: usa ela diretamente
             const [rows] = await req.tenantDbPool.execute(
                 `SELECT RestringirApontamentoSemSaldoAnterior, ProcessosVisiveis, PlanoCorteFiltroDC,
-                        MaxRegistros, MenuStructure, PermitirRealizadoSemPlanejamento
+                        MaxRegistros, MenuStructure, PermitirRealizadoSemPlanejamento,
+                        EnderecoSalvarCNHMotorista, EnderecoPastaRaizOS
                  FROM configuracaosistema LIMIT 1`
             );
+            if (rows.length > 0 && !rows[0].EnderecoPastaRaizOS) {
+                // Compatibilidade: bancos antigos guardam o caminho raiz das OS como chave/valor
+                try {
+                    const [kv] = await req.tenantDbPool.execute("SELECT valor FROM configuracaosistema WHERE chave = 'EnderecoPastaRaizOS' LIMIT 1");
+                    if (kv.length > 0 && kv[0].valor) rows[0].EnderecoPastaRaizOS = kv[0].valor;
+                } catch (_) { /* sem coluna chave/valor */ }
+            }
             if (rows.length > 0) {
                 const row = rows[0];
 
@@ -13865,14 +13897,23 @@ app.post('/api/config/validar-caminho', tenantMiddleware, async (req, res) => {
 
 app.put('/api/config', tenantMiddleware, async (req, res) => {
     try {
-        const { restringirApontamento, processosVisiveis, maxRegistros, permitirRealizadoSemPlanejamento, enderecoSalvarCNHMotorista } = req.body;
+        const { restringirApontamento, processosVisiveis, maxRegistros, permitirRealizadoSemPlanejamento, enderecoSalvarCNHMotorista, enderecoPastaRaizOS } = req.body;
 
-        await ensureConfigColumns(pool);
+        await ensureConfigColumns(req.tenantDbPool);
 
         const [existing] = await req.tenantDbPool.execute('SELECT id FROM configuracaosistema LIMIT 1');
 
         const updates = [];
         const params = [];
+
+        if (enderecoSalvarCNHMotorista !== undefined) {
+            updates.push('EnderecoSalvarCNHMotorista = ?');
+            params.push(String(enderecoSalvarCNHMotorista || '').trim());
+        }
+        if (enderecoPastaRaizOS !== undefined) {
+            updates.push('EnderecoPastaRaizOS = ?');
+            params.push(String(enderecoPastaRaizOS || '').trim());
+        }
 
         if (restringirApontamento !== undefined) {
             updates.push('RestringirApontamentoSemSaldoAnterior = ?');
