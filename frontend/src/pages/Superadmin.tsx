@@ -411,16 +411,17 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  window.location.href = `mailto:${encodeURIComponent(emailModal.para)}?subject=${encodeURIComponent(emailModal.assunto)}&body=${encodeURIComponent(emailModal.mensagem)}`;
  };
 
- const reprocessarSolicitacao = async (s: Solicitacao) => {
+ const [credEdit, setCredEdit] = useState<Record<number, { user?: string; pass?: string }>>({});
+  const reprocessarSolicitacao = async (s: Solicitacao) => {
  const token = localStorage.getItem('superadmin_token');
  setLoadingSolic(true);
  try {
  const res = await fetch(`/api/admin/solicitacoes/${s.id}/reprocessar`, {
  method: 'POST',
- headers: { 'Authorization': `Bearer ${token}` }
+ headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ db_user: (credEdit[s.id]||{}).user || undefined, db_pass: (credEdit[s.id]||{}).pass || undefined })
  });
  const data = await res.json();
- addToast({ type: data.success ? (data.emailEnviado ? 'success' : 'warning') : 'error', message: data.message });
+ addToast({ type: data.success ? (data.emailEnviado ? 'success' : 'warning') : 'error', message: data.message, duration: data.success ? 3000 : 0 });
  if (data.success && !data.emailEnviado) {
  alert(`E-mail NÃO enviado. Informe manualmente ao cliente:\n\nLogin: ${data.login}\nSenha provisória: ${data.senhaProvisoria}\n\n(O cliente será obrigado a trocar a senha no primeiro acesso.)`);
  }
@@ -1003,8 +1004,9 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <div className="font-sans font-semibold text-gray-700 mb-0.5">Dados usados na conexão:</div>
  <div>host: {s.tentativa_conexao.host}</div>
  <div>banco: {s.tentativa_conexao.banco}</div>
- <div>usuário: {s.tentativa_conexao.usuario}</div>
- <div>senha: <span className="select-all">{s.tentativa_conexao.senha}</span></div>
+ <div className="flex items-center gap-1">usuário: <input className="border rounded px-1 w-28 text-[11px]" placeholder={s.tentativa_conexao.usuario} value={credEdit[s.id]?.user ?? ''} onChange={e => setCredEdit(p => ({ ...p, [s.id]: { ...p[s.id], user: e.target.value } }))} /></div>
+  <div className="flex items-center gap-1">senha: <input className="border rounded px-1 w-28 text-[11px]" placeholder="(padrão)" value={credEdit[s.id]?.pass ?? ''} onChange={e => setCredEdit(p => ({ ...p, [s.id]: { ...p[s.id], pass: e.target.value } }))} /></div>
+  <div className="font-sans text-[10px] text-amber-700 mt-0.5">Na UOL, o usuário deve ser igual ao nome do banco (<button type="button" className="underline" onClick={() => navigator.clipboard?.writeText(s.tentativa_conexao!.banco)}>{s.tentativa_conexao.banco}</button>, clique para copiar). Se foi criado com outro usuário, informe acima e clique em Tentar novamente.</div>
  </div>
  )}
  {s.status === 'APROVADA' && !s.email_credenciais_enviado && <div className="text-amber-600 mt-1">e-mail não enviado</div>}
@@ -1018,9 +1020,6 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <button onClick={() => iniciarAprovacao(s)} className="px-2.5 py-1.5 rounded border border-gray-300 font-semibold hover:bg-gray-50">Banco manual</button>
  <button onClick={() => rejeitarSolicitacao(s)} className="px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 font-semibold hover:bg-amber-50">Rejeitar</button>
  </>
- )}
- {s.status === 'APROVADA' && (
- <button onClick={() => abrirEmailModal(s)} title="Enviar e-mail ao cliente com os dados do cadastro" className="px-2.5 py-1.5 rounded border border-emerald-300 text-emerald-700 font-semibold hover:bg-emerald-50 flex items-center gap-1">✉ E-mail</button>
  )}
  <button onClick={() => excluirSolicitacao(s)} disabled={s.status === 'APROVADA'} title={s.status === 'APROVADA' ? 'Pedido aprovado: não pode ser excluído' : 'Excluir este pedido de inclusão'} className="px-2.5 py-1.5 rounded border border-red-300 text-red-600 font-semibold hover:bg-red-50 flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent"><Trash2 size={12} /> Excluir</button>
  </div>

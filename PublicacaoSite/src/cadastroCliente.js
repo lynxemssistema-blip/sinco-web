@@ -28,6 +28,8 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const DB_PASS_PADRAO = process.env.TENANT_DB_DEFAULT_PASS || 'jHAzhFG848@yN@U';
 // Usuário padrão fixo do banco do cliente. Se TENANT_DB_DEFAULT_USER não for definido, usa o próprio nome do banco.
 const DB_USER_PADRAO = process.env.TENANT_DB_DEFAULT_USER || '';
+// Endereço público do sistema usado nos e-mails enviados aos clientes (nunca localhost/127.0.0.1)
+const URL_SISTEMA = process.env.PUBLIC_URL || 'https://sinco.lynxems.com.br';
 const DB_HOST_SUFIXO = process.env.TENANT_DB_HOST_SUFFIX || '.mysql.uhserver.com';
 
 function smtpConfigurado() {
@@ -173,13 +175,13 @@ module.exports = function registerCadastroCliente(app, deps) {
     }
 
     // Dados do banco derivados do nome da empresa
-    function dadosBanco(nomeEmpresa) {
+    function dadosBanco(nomeEmpresa, ov = {}) {
         const nome = slugify(nomeEmpresa, 32);
         return {
             nome_cliente: String(nomeEmpresa).trim(),
             db_host: `${nome}${DB_HOST_SUFIXO}`,
-            db_user: DB_USER_PADRAO || nome,
-            db_pass: DB_PASS_PADRAO,
+            db_user: String(ov.db_user || '').trim() || DB_USER_PADRAO || nome,
+            db_pass: String(ov.db_pass || '') || DB_PASS_PADRAO,
             db_name: nome,
             db_port: 3306,
             auto_clonar: true
@@ -243,9 +245,9 @@ module.exports = function registerCadastroCliente(app, deps) {
 
     // Provisiona o ambiente completo de uma solicitação.
     // Retorna { ok, motivo?, login?, user?, token?, emailEnviado? }
-    async function provisionarSolicitacao(s, baseUrl) {
+    async function provisionarSolicitacao(s, baseUrl, ov = {}) {
         return withCentral(async (central) => {
-            const dados = dadosBanco(s.nome_empresa);
+            const dados = dadosBanco(s.nome_empresa, ov);
 
             // Já existe cliente com este banco?
             const [dup] = await central.execute(
@@ -269,11 +271,15 @@ module.exports = function registerCadastroCliente(app, deps) {
                 return { ok: false, codigo: 'DUPLICADA', motivo: 'Já existe um cliente cadastrado com este nome. Use outro nome ou entre com o seu login.' };
             }
             if (!r.json.success) {
+                let msg = String(r.json.message || '');
+                if (/acesso negado|usu[aá]rio ou senha/i.test(msg)) {
+                    msg += ` | Usuário usado: ${dados.db_user} | Banco: ${dados.db_name}. Na UOL Host o usuário deve ser igual ao nome do banco.`;
+                }
                 await central.execute(
                     "UPDATE solicitacoes_cadastro SET status = 'AGUARDANDO_BANCO', observacao = ? WHERE id = ?",
-                    [String(r.json.message || '').substring(0, 255), s.id]
+                    [msg.substring(0, 255), s.id]
                 );
-                return { ok: false, codigo: 'AGUARDANDO_BANCO', motivo: r.json.message };
+                return { ok: false, codigo: 'AGUARDANDO_BANCO', motivo: msg };
             }
             const idConexao = r.json.id;
             const [cx] = await central.execute('SELECT * FROM conexoes_bancos WHERE id = ?', [idConexao]);
@@ -281,7 +287,7 @@ module.exports = function registerCadastroCliente(app, deps) {
 
             const novoUsuario = await criarLoginInicial(central, s, banco, idConexao);
 
-            const urlSistema = (baseUrl || process.env.PUBLIC_URL || '').replace(/\/$/, '');
+            const urlSistema = (baseUrl || URL_SISTEMA).replace(/\/$/, '');
             const mail = await enviarEmail(s.email, 'Seu acesso ao SincoWeb', `
                 <p>Olá${s.responsavel ? ', ' + esc(s.responsavel) : ''}!</p>
                 <p>O ambiente da empresa <b>${esc(s.nome_empresa)}</b> foi criado no SincoWeb. Seus dados de acesso:</p>
@@ -364,6 +370,12 @@ module.exports = function registerCadastroCliente(app, deps) {
         if (!EMAIL_RE.test(mail) || mail.length > 150) {
             return res.status(400).json({ success: false, message: 'Informe um e-mail válido.' });
         }
+        if (String(telefone || '').replace(/\D/g, '').length < 10) {
+            return res.status(400).json({ success: false, message: 'Informe o telefone com DDD.' });
+        }
+        if (String(cnpj || '').replace(/\D/g, '').length !== 14) {
+            return res.status(400).json({ success: false, message: 'Informe um CNPJ válido (14 dígitos).' });
+        }
 
         try {
             const ip = (req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '').toString().split(',')[0].trim();
@@ -378,7 +390,7 @@ module.exports = function registerCadastroCliente(app, deps) {
                 return { id: ins.insertId, nome_empresa: empresa, responsavel: resp, email: mail };
             });
 
-            const baseUrl = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
+            const baseUrl = URL_SISTEMA;
             const r = await provisionarSolicitacao(s, baseUrl);
 
             // Aviso ao administrador (não bloqueia nem falha o cadastro)
@@ -420,6 +432,11 @@ module.exports = function registerCadastroCliente(app, deps) {
     app.get('/api/admin/solicitacoes', authenticateAdmin, async (req, res) => {
         try {
             const rows = await withCentral(async (conn) => {
+                // Pedidos concluídos (APROVADA) são excluídos da tela após 5 minutos
+                await conn.execute(
+                    `DELETE FROM solicitacoes_cadastro
+                     WHERE status = 'APROVADA' AND COALESCE(concluido_em, criado_em) < (NOW() - INTERVAL 5 MINUTE)`
+                );
                 const [r] = await conn.execute(
                     `SELECT id, nome_empresa, responsavel, email, telefone, cnpj, status, email_confirmado,
                             id_conexao_banco, login_criado, email_credenciais_enviado, observacao, criado_em, concluido_em
@@ -428,7 +445,13 @@ module.exports = function registerCadastroCliente(app, deps) {
                 );
                 return r;
             });
-            res.json({ success: true, data: rows, smtpConfigurado: smtpConfigurado() });
+            // Dados usados na tentativa de conexão ao banco do cliente (diagnóstico para o superadmin)
+            const data = rows.map(row => {
+                if (!['AGUARDANDO_BANCO', 'PENDENTE', 'DUPLICADA'].includes(row.status)) return row;
+                const d = dadosBanco(row.nome_empresa);
+                return { ...row, tentativa_conexao: { host: d.db_host, banco: d.db_name, usuario: d.db_user, senha: d.db_pass } };
+            });
+            res.json({ success: true, data, smtpConfigurado: smtpConfigurado() });
         } catch (err) {
             console.error('[Cadastro] Erro ao listar solicitações:', err);
             res.status(500).json({ success: false, message: 'Erro ao listar solicitações: ' + err.message });
@@ -448,8 +471,8 @@ module.exports = function registerCadastroCliente(app, deps) {
             });
             if (!s) return res.status(404).json({ success: false, message: 'Solicitação não encontrada ou já concluída.' });
 
-            const baseUrl = process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`;
-            const r = await provisionarSolicitacao(s, baseUrl);
+            const baseUrl = URL_SISTEMA;
+            const r = await provisionarSolicitacao(s, baseUrl, { db_user: req.body?.db_user, db_pass: req.body?.db_pass });
             if (!r.ok) {
                 return res.status(400).json({ success: false, message: r.motivo || 'Não foi possível criar o ambiente.' });
             }
@@ -485,7 +508,7 @@ module.exports = function registerCadastroCliente(app, deps) {
                 if (cx.length === 0) return { erro: 404, msg: 'Banco informado não encontrado em conexoes_bancos.' };
 
                 const novo = await criarLoginInicial(central, s, cx[0], idConexao);
-                const urlSistema = (process.env.PUBLIC_URL || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+                const urlSistema = (URL_SISTEMA).replace(/\/$/, '');
                 const mail = await enviarEmail(s.email, 'Seu acesso ao SincoWeb', `
                     <p>Olá${s.responsavel ? ', ' + esc(s.responsavel) : ''}!</p>
                     <p>O ambiente da empresa <b>${esc(s.nome_empresa)}</b> foi criado no SincoWeb. Seus dados de acesso:</p>
@@ -511,6 +534,42 @@ module.exports = function registerCadastroCliente(app, deps) {
         } catch (err) {
             console.error('[Cadastro] Erro ao concluir solicitação:', err);
             res.status(500).json({ success: false, message: 'Erro ao concluir cadastro: ' + err.message });
+        }
+    });
+
+    // ---------------------------------------------------------------
+    // ADMIN: enviar e-mail manual ao cliente (pedido aprovado) com mensagem digitada na tela
+    // ---------------------------------------------------------------
+    app.post('/api/admin/solicitacoes/:id/enviar-email', authenticateAdmin, async (req, res) => {
+        const para = String(req.body?.para || '').trim().toLowerCase();
+        const assunto = String(req.body?.assunto || 'Seu acesso ao SincoWeb').trim().substring(0, 150);
+        const mensagem = String(req.body?.mensagem || '').trim();
+        if (!EMAIL_RE.test(para) || para.length > 150) {
+            return res.status(400).json({ success: false, message: 'Informe um e-mail de destino válido.' });
+        }
+        if (mensagem.length < 3 || mensagem.length > 4000) {
+            return res.status(400).json({ success: false, message: 'Digite a mensagem (até 4000 caracteres).' });
+        }
+        try {
+            const s = await withCentral(async (conn) => {
+                const [r] = await conn.execute("SELECT id, status FROM solicitacoes_cadastro WHERE id = ?", [req.params.id]);
+                return r[0];
+            });
+            if (!s) return res.status(404).json({ success: false, message: 'Solicitação não encontrada.' });
+            if (s.status !== 'APROVADA') return res.status(409).json({ success: false, message: 'O e-mail só pode ser enviado para pedidos aprovados.' });
+
+            const html = mensagem.split(/\r?\n/).map(l => (l.trim() ? `<p style="margin:0 0 8px">${esc(l)}</p>` : '<br>')).join('');
+            const mail = await enviarEmail(para, assunto, html);
+            if (!mail.enviado) {
+                return res.status(502).json({ success: false, message: `Não foi possível enviar o e-mail: ${mail.erro}` });
+            }
+            await withCentral(async (conn) => {
+                await conn.execute('UPDATE solicitacoes_cadastro SET email_credenciais_enviado = 1, observacao = NULL WHERE id = ?', [s.id]);
+            });
+            res.json({ success: true, message: `E-mail enviado para ${para}.` });
+        } catch (err) {
+            console.error('[Cadastro] Erro ao enviar e-mail manual:', err);
+            res.status(500).json({ success: false, message: 'Erro ao enviar e-mail: ' + err.message });
         }
     });
 

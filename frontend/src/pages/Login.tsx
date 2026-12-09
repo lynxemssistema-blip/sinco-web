@@ -12,12 +12,17 @@ export default function LoginPage() {
  const [password, setPassword] = useState('');
  const [loading, setLoading] = useState(false);
  const inputRef = useRef<HTMLInputElement>(null);
+ const empresaRef = useRef<HTMLInputElement>(null);
 
  // Cliente já cadastrado x Ainda não sou cadastrado
  const [modo, setModo] = useState<'login' | 'cadastro'>('login');
  const [cadastro, setCadastro] = useState({ nome_empresa: '', responsavel: '', email: '', telefone: '', cnpj: '', website: '' });
  const [cadastroEnviado, setCadastroEnviado] = useState(false);
  const [cadastroMsg, setCadastroMsg] = useState('');
+ useEffect(() => {
+ const t = setTimeout(() => { (modo === 'cadastro' ? empresaRef.current : inputRef.current)?.focus(); }, 50);
+ return () => clearTimeout(t);
+ }, [modo]);
 
  // Troca obrigatória da senha provisória (1º acesso)
  const [pendente, setPendente] = useState<{ user: any; token: string } | null>(null);
@@ -285,7 +290,7 @@ export default function LoginPage() {
  <div className="space-y-1.5">
  <label className="text-xs font-bold text-foreground ml-1">Nome da empresa *</label>
  <div className="relative"><Building2 className="absolute left-4 top-1/2 -translate-y-1/2 text-muted-foreground" size={15} />
- <input type="text" value={cadastro.nome_empresa} onChange={e => setCadastro({ ...cadastro, nome_empresa: e.target.value })} maxLength={150} required minLength={3}
+ <input ref={empresaRef} type="text" value={cadastro.nome_empresa} onChange={e => setCadastro({ ...cadastro, nome_empresa: e.target.value, responsavel: e.target.value })} maxLength={150} required minLength={3}
  className="w-full pl-12 pr-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" /></div>
  </div>
  <div className="space-y-1.5">
@@ -297,8 +302,8 @@ export default function LoginPage() {
  <div className="grid grid-cols-2 gap-3">
  <div className="space-y-1.5">
  <label className="text-xs font-bold text-foreground ml-1">Responsável *</label>
- <input type="text" value={cadastro.responsavel} onChange={e => setCadastro({ ...cadastro, responsavel: e.target.value })} maxLength={150} required minLength={3}
- className="w-full px-4 py-3 bg-card border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
+ <input type="text" value={cadastro.responsavel} readOnly tabIndex={-1} title="Preenchido automaticamente com o nome da empresa" maxLength={150} required minLength={3}
+ className="w-full px-4 py-3 bg-muted/50 cursor-not-allowed border border-border rounded-md focus:border-primary focus:ring-1 focus:ring-primary outline-none font-medium text-foreground shadow-sm" />
  </div>
  <div className="space-y-1.5">
  <label className="text-xs font-bold text-foreground ml-1">Telefone *</label>

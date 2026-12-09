@@ -175,13 +175,13 @@ module.exports = function registerCadastroCliente(app, deps) {
     }
 
     // Dados do banco derivados do nome da empresa
-    function dadosBanco(nomeEmpresa) {
+    function dadosBanco(nomeEmpresa, ov = {}) {
         const nome = slugify(nomeEmpresa, 32);
         return {
             nome_cliente: String(nomeEmpresa).trim(),
             db_host: `${nome}${DB_HOST_SUFIXO}`,
-            db_user: DB_USER_PADRAO || nome,
-            db_pass: DB_PASS_PADRAO,
+            db_user: String(ov.db_user || '').trim() || DB_USER_PADRAO || nome,
+            db_pass: String(ov.db_pass || '') || DB_PASS_PADRAO,
             db_name: nome,
             db_port: 3306,
             auto_clonar: true
@@ -245,9 +245,9 @@ module.exports = function registerCadastroCliente(app, deps) {
 
     // Provisiona o ambiente completo de uma solicitação.
     // Retorna { ok, motivo?, login?, user?, token?, emailEnviado? }
-    async function provisionarSolicitacao(s, baseUrl) {
+    async function provisionarSolicitacao(s, baseUrl, ov = {}) {
         return withCentral(async (central) => {
-            const dados = dadosBanco(s.nome_empresa);
+            const dados = dadosBanco(s.nome_empresa, ov);
 
             // Já existe cliente com este banco?
             const [dup] = await central.execute(
@@ -271,11 +271,15 @@ module.exports = function registerCadastroCliente(app, deps) {
                 return { ok: false, codigo: 'DUPLICADA', motivo: 'Já existe um cliente cadastrado com este nome. Use outro nome ou entre com o seu login.' };
             }
             if (!r.json.success) {
+                let msg = String(r.json.message || '');
+                if (/acesso negado|usu[aá]rio ou senha/i.test(msg)) {
+                    msg += ` | Usuário usado: ${dados.db_user} | Banco: ${dados.db_name}. Na UOL Host o usuário deve ser igual ao nome do banco.`;
+                }
                 await central.execute(
                     "UPDATE solicitacoes_cadastro SET status = 'AGUARDANDO_BANCO', observacao = ? WHERE id = ?",
-                    [String(r.json.message || '').substring(0, 255), s.id]
+                    [msg.substring(0, 255), s.id]
                 );
-                return { ok: false, codigo: 'AGUARDANDO_BANCO', motivo: r.json.message };
+                return { ok: false, codigo: 'AGUARDANDO_BANCO', motivo: msg };
             }
             const idConexao = r.json.id;
             const [cx] = await central.execute('SELECT * FROM conexoes_bancos WHERE id = ?', [idConexao]);
@@ -468,7 +472,7 @@ module.exports = function registerCadastroCliente(app, deps) {
             if (!s) return res.status(404).json({ success: false, message: 'Solicitação não encontrada ou já concluída.' });
 
             const baseUrl = URL_SISTEMA;
-            const r = await provisionarSolicitacao(s, baseUrl);
+            const r = await provisionarSolicitacao(s, baseUrl, { db_user: req.body?.db_user, db_pass: req.body?.db_pass });
             if (!r.ok) {
                 return res.status(400).json({ success: false, message: r.motivo || 'Não foi possível criar o ambiente.' });
             }
