@@ -2801,6 +2801,8 @@ async function criarBancoTenant(body) {
             [nome_cliente, db_host, db_user, db_pass, db_name, port, copia_banco_dados || null]
         );
         const newDbId = insertResult.insertId;
+        // IdMatriz acompanha o id do registro
+        await pool.executeOnDefault('UPDATE conexoes_bancos SET IdMatriz = id WHERE id = ?', [newDbId]);
 
         // Registrar no pool em tempo de execução
         db.initPool({
@@ -3000,12 +3002,60 @@ app.put('/api/admin/databases/:id/toggle', authenticateAdmin, async (req, res) =
 app.delete('/api/admin/databases/:id', authenticateAdmin, async (req, res) => {
     try {
         const dbId = req.params.id;
-        const [rows] = await pool.executeOnDefault('SELECT nome_cliente, db_name FROM conexoes_bancos WHERE id = ?', [dbId]);
+        const force = String(req.query.force || '') === '1';
+        const [rows] = await pool.executeOnDefault('SELECT nome_cliente, db_host, db_user, db_pass, db_name, db_port FROM conexoes_bancos WHERE id = ?', [dbId]);
         if (rows.length === 0) {
             return res.status(404).json({ success: false, message: 'Banco de dados não encontrado' });
         }
-        await pool.executeOnDefault('DELETE FROM conexoes_bancos WHERE id = ?', [dbId]);
-        res.json({ success: true, message: `Conexão do banco '${rows[0].nome_cliente || rows[0].db_name || dbId}' excluída com sucesso` });
+        const t = rows[0];
+        const nome = t.nome_cliente || t.db_name || dbId;
+
+        // Nunca apaga o banco central/modelo
+        if (String(t.db_host).toLowerCase() === String(CENTRAL_DB_CONFIG.host).toLowerCase() &&
+            String(t.db_name).toLowerCase() === String(CENTRAL_DB_CONFIG.database).toLowerCase()) {
+            return res.status(400).json({ success: false, message: 'O banco central não pode ser excluído.' });
+        }
+
+        // 1) Exclui o conteúdo do banco MySQL do cliente (views e tabelas).
+        //    Se o banco já não existe (ou o host não existe mais), segue para o passo 3.
+        let etapa1; let dropado = false;
+        try {
+            const c = await mysql.createConnection({ host: t.db_host, user: t.db_user, password: t.db_pass, database: t.db_name, port: t.db_port || 3306, connectTimeout: 10000 });
+            try {
+                await c.query('SET FOREIGN_KEY_CHECKS = 0');
+                const [views] = await c.query("SELECT TABLE_NAME AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'VIEW'");
+                for (const v of views) await c.query('DROP VIEW IF EXISTS ??', [v.n]);
+                const [tabs] = await c.query("SELECT TABLE_NAME AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_TYPE = 'BASE TABLE'");
+                for (const x of tabs) await c.query('DROP TABLE IF EXISTS ??', [x.n]);
+                await c.query('SET FOREIGN_KEY_CHECKS = 1');
+                try { await c.query('DROP DATABASE ??', [t.db_name]); dropado = true; } catch (_) { /* UOL normalmente nega DROP DATABASE ao usuário do cliente */ }
+                etapa1 = `conteúdo do banco MySQL '${t.db_name}' excluído (${tabs.length} tabelas, ${views.length} views)`;
+            } finally {
+                await c.end();
+            }
+        } catch (e) {
+            if (e.code === 'ER_BAD_DB_ERROR' || e.code === 'ENOTFOUND') {
+                etapa1 = `banco MySQL '${t.db_name}' já não existe`;
+            } else if (force) {
+                etapa1 = `não foi possível limpar o banco MySQL (${e.message}); registro removido mesmo assim`;
+            } else {
+                return res.status(409).json({ success: false, message: `Não foi possível excluir o banco MySQL '${t.db_name}': ${e.message}. Nada foi removido.` });
+            }
+        }
+
+        // 3) Remove o registro em conexoes_bancos (lynxlocal)
+        const [delRes] = await pool.executeOnDefault('DELETE FROM conexoes_bancos WHERE id = ?', [dbId]);
+        if (delRes && delRes.affectedRows === 0) {
+            return res.status(500).json({ success: false, message: `O registro de '${nome}' não foi removido de conexoes_bancos.` });
+        }
+        // O pool em memória deste cliente deixa de ser válido
+        try { if (pool.removePool) pool.removePool(t.db_name); } catch (_) { /* opcional */ }
+
+        // 2) A exclusão do banco no painel da UOL Host não tem API: precisa ser feita manualmente
+        res.json({
+            success: true,
+            message: `Cliente '${nome}': ${etapa1}; registro em conexoes_bancos excluído. ${dropado ? `Schema '${t.db_name}' removido do MySQL.` : `Falta excluir o banco '${t.db_name}' no painel da UOL Host (a UOL negou a exclusão automática).`}`
+        });
     } catch (error) {
         console.error('Error deleting database:', error);
         res.status(500).json({ success: false, message: 'Erro ao excluir banco: ' + error.message });

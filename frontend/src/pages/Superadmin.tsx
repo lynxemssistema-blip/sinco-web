@@ -46,6 +46,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
 
  // Tenant Search
  const [tenantSearch, setTenantSearch] = useState('');
+  const [showInactive, setShowInactive] = useState(false);
 
  // Users State
  const [users, setUsers] = useState<Record<string, unknown>[]>([]);
@@ -573,7 +574,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  };
 
  const handleDeleteTenant = async (tenant: any) => {
- if (!confirm(`Tem certeza que deseja excluir o cadastro do banco '${tenant.nome_cliente || tenant.db_name}'?`)) return;
+ if (!confirm(`EXCLUIR o cliente '${tenant.nome_cliente || tenant.db_name}'?\n\nSerá feito:\n1) Exclusão de todas as tabelas do banco MySQL '${tenant.db_name}' (IRREVERSÍVEL)\n2) Exclusão do registro em conexoes_bancos\n\nO banco no painel da UOL Host deve ser excluído manualmente depois.`)) return;
  const token = localStorage.getItem('superadmin_token');
  if (!token) return;
  setLoading(true);
@@ -584,10 +585,10 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  });
  const data = await res.json();
  if (data.success) {
- addToast({ type: 'success', message: data.message });
+ addToast({ type: 'warning', message: data.message, duration: 0 });
  fetchTenants(token);
  } else {
- addToast({ type: 'error', message: data.message });
+ addToast({ type: 'error', message: data.message, duration: 0 });
  }
  } catch {
  addToast({ type: 'error', message: 'Erro ao excluir banco de dados' });
@@ -1126,11 +1127,13 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </button>
  )}
  </div>
- {tenantSearch && (
- <span className="text-xs text-gray-500 font-medium">
- {tenants.filter(t =>
- t.nome_cliente.toLowerCase().includes(tenantSearch.toLowerCase()) ||
- t.db_name.toLowerCase().includes(tenantSearch.toLowerCase())
+ <label className="flex items-center gap-2 text-xs text-gray-600 font-medium cursor-pointer select-none">
+  <input type="checkbox" checked={showInactive} onChange={(e) => setShowInactive(e.target.checked)} />
+  Mostrar inativos ({tenants.filter(t => !t.ativo).length})
+  </label>
+  {tenantSearch && (
+  <span className="text-xs text-gray-500 font-medium">
+  {tenants.filter(t => (showInactive || t.ativo) && (t.nome_cliente.toLowerCase().includes(tenantSearch.toLowerCase()) || t.db_name.toLowerCase().includes(tenantSearch.toLowerCase()))
  ).length} resultado(s)
  </span>
  )}
@@ -1149,8 +1152,9 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  {/* Tenant List */}
  <div className="grid gap-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
  {tenants
- .filter(t =>
- !tenantSearch ||
+  .filter(t => showInactive || t.ativo)
+  .filter(t =>
+  !tenantSearch ||
  t.nome_cliente.toLowerCase().includes(tenantSearch.toLowerCase()) ||
  t.db_name.toLowerCase().includes(tenantSearch.toLowerCase())
  )
