@@ -167,6 +167,8 @@ module.exports = function registerCadastroCliente(app, deps) {
     async function withCentral(fn) {
         const conn = await mysql.createConnection(CENTRAL_DB_CONFIG);
         try {
+            // Horário de Brasília, independente do fuso do servidor MySQL
+            await conn.query("SET time_zone = '-03:00'");
             await ensureTabela(conn);
             return await fn(conn);
         } finally {
@@ -439,7 +441,9 @@ module.exports = function registerCadastroCliente(app, deps) {
                 );
                 const [r] = await conn.execute(
                     `SELECT id, nome_empresa, responsavel, email, telefone, cnpj, status, email_confirmado,
-                            id_conexao_banco, login_criado, email_credenciais_enviado, observacao, criado_em, concluido_em
+                            id_conexao_banco, login_criado, email_credenciais_enviado, observacao,
+                            DATE_FORMAT(criado_em, '%Y-%m-%d %H:%i:%s') AS criado_em,
+                            DATE_FORMAT(concluido_em, '%Y-%m-%d %H:%i:%s') AS concluido_em
                      FROM solicitacoes_cadastro
                      ORDER BY (status IN ('PENDENTE','AGUARDANDO_BANCO')) DESC, criado_em DESC LIMIT 300`
                 );

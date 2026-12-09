@@ -993,7 +993,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  )}
  {solicitacoes.map(s => (
  <tr key={s.id} className="border-t border-gray-100">
- <td className="p-2 whitespace-nowrap">{new Date(s.criado_em).toLocaleString('pt-BR')}</td>
+ <td className="p-2 whitespace-nowrap">{s.criado_em ? s.criado_em.replace(/^(\d{4})-(\d{2})-(\d{2}) (.*)$/, '$3/$2/$1, $4') : ''}</td>
  <td className="p-2 font-semibold text-gray-800">{s.nome_empresa}{s.cnpj ? <div className="font-normal text-gray-400">{s.cnpj}</div> : null}</td>
  <td className="p-2">{s.email}<div className={s.email_confirmado ? 'text-emerald-600' : 'text-amber-600'}>{s.email_confirmado ? '✔ e-mail confirmado' : 'e-mail não confirmado'}</div></td>
  <td className="p-2">{s.responsavel || '-'}{s.telefone ? <div className="text-gray-400">{s.telefone}</div> : null}</td>
