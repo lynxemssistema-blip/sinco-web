@@ -3320,13 +3320,20 @@ app.get('/api/admin/users', authenticateAdmin, async (req, res) => {
     try {
         connection = await mysql.createConnection(CENTRAL_DB_CONFIG);
         const [rows] = await connection.execute(`
-            SELECT u.id, u.login, u.superadmin, u.created_at, u.id_conexao_banco, 
+            SELECT u.id, u.login, u.senha, u.superadmin, u.created_at, u.id_conexao_banco, 
                    c.nome_cliente, c.db_name 
             FROM usuarios_central u
             LEFT JOIN conexoes_bancos c ON u.id_conexao_banco = c.id
             ORDER BY u.superadmin DESC, u.login ASC
         `);
-        res.json({ success: true, data: rows });
+        // Senha exibida somente ao usuário 'superadmin' logado no banco 'lynxlocal'
+        const podeVerSenha = String(req.adminUser?.login || '').toLowerCase() === 'superadmin' &&
+            String(req.adminUser?.dbName || '').toLowerCase() === 'lynxlocal';
+        const data = rows.map(r => {
+            const { senha, ...resto } = r;
+            return podeVerSenha ? { ...resto, senha: senha ?? '' } : resto;
+        });
+        res.json({ success: true, data, podeVerSenha });
     } catch (error) {
         res.status(500).json({ success: false, message: 'Error fetching users: ' + error.message });
     } finally {

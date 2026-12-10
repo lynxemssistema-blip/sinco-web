@@ -412,7 +412,20 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  window.location.href = `mailto:${encodeURIComponent(emailModal.para)}?subject=${encodeURIComponent(emailModal.assunto)}&body=${encodeURIComponent(emailModal.mensagem)}`;
  };
 
- const [credEdit, setCredEdit] = useState<Record<number, { user?: string; pass?: string }>>({});
+   const [hdrH, setHdrH] = useState(0);
+  const [filtH, setFiltH] = useState(0);
+  const hdrRef = useRef<HTMLDivElement | null>(null);
+  const filtRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+  const ro = new ResizeObserver(() => {
+  setHdrH(hdrRef.current?.offsetHeight || 0);
+  setFiltH(filtRef.current?.offsetHeight || 0);
+  });
+  if (hdrRef.current) ro.observe(hdrRef.current);
+  if (filtRef.current) ro.observe(filtRef.current);
+  return () => ro.disconnect();
+  });
+  const [credEdit, setCredEdit] = useState<Record<number, { user?: string; pass?: string }>>({});
   const reprocessarSolicitacao = async (s: Solicitacao) => {
  const token = localStorage.getItem('superadmin_token');
  setLoadingSolic(true);
@@ -423,7 +436,8 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  });
  const data = await res.json();
  addToast({ type: data.success ? (data.emailEnviado ? 'success' : 'warning') : 'error', message: data.message, duration: data.success ? 3000 : 0 });
- if (data.success && !data.emailEnviado) {
+ if (data.success && data.emailEnviado) { alert(`✅ E-mail de confirmação enviado com sucesso!\n\nLogin: ${data.login}`); }
+  if (data.success && !data.emailEnviado) {
  alert(`E-mail NÃO enviado. Informe manualmente ao cliente:\n\nLogin: ${data.login}\nSenha provisória: ${data.senhaProvisoria}\n\n(O cliente será obrigado a trocar a senha no primeiro acesso.)`);
  }
  } catch {
@@ -471,7 +485,8 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  const data = await res.json();
  if (data.success) {
  addToast({ type: data.emailEnviado ? 'success' : 'warning', message: data.message });
- if (!data.emailEnviado) {
+ if (data.emailEnviado) { alert(`✅ E-mail de confirmação enviado com sucesso para ${data.email}!\n\nLogin: ${data.login}`); }
+  if (!data.emailEnviado) {
  alert(`E-mail NÃO enviado. Informe manualmente ao cliente:\n\nLogin: ${data.login}\nSenha provisória: ${data.senhaProvisoria}\nE-mail: ${data.email}\n\n(O cliente será obrigado a trocar a senha no primeiro acesso.)`);
  }
  setSolicitacaoAtiva(null);
@@ -864,7 +879,8 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
 
  return (
  <div className="space-y-4 w-full h-full overflow-y-auto max-w-[1920px] mx-auto pb-20 px-2 md:px-4">
- <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} className="bg-gradient-to-r from-gray-900 to-gray-800 rounded-md p-5 text-white shadow-xl relative overflow-hidden shrink-0 mt-2">
+ <div ref={hdrRef} className="space-y-4">
+  <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} className="bg-gradient-to-r from-gray-900 to-gray-800 rounded-md p-5 text-white shadow-xl relative overflow-hidden shrink-0 mt-2">
  <div className="absolute top-0 right-0 p-32 bg-white/5 rounded-full blur-3xl -translate-y-1/2 translate-x-1/2"></div>
  <div className="relative z-10 flex justify-between items-center">
  <div>
@@ -909,7 +925,8 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </button>
  </div>
 
- {emailModal && (
+ </div>
+  {emailModal && (
  <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4" onClick={() => !enviandoEmail && !emailSucesso && setEmailModal(null)}>
  <div className="relative bg-white rounded-lg shadow-xl w-full max-w-xl p-5" onClick={e => e.stopPropagation()}>
  {(enviandoEmail || emailSucesso) && (
@@ -1191,7 +1208,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  <div className="space-y-6 animate-fade-in bg-white p-6 rounded-md shadow-sm border border-gray-200">
  <h3 className="text-lg font-semibold mb-4 text-gray-800">Usuários Globais (Centralizados)</h3>
  
- <div className="flex flex-col sm:flex-row gap-4 mb-4">
+ <div ref={filtRef} className="py-2 flex flex-col sm:flex-row gap-4">
  <div className="relative flex-1">
  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
  <input type="text" placeholder="Filtrar por Login..." value={userSearchLogin} onChange={(e) => setUserSearchLogin(e.target.value)} className="w-full pl-9 pr-8 py-2 border border-gray-200 rounded-lg text-xs focus:outline-none focus:ring-2 focus:ring-[#32423D]/20 focus:border-[#32423D]" />
@@ -1212,15 +1229,16 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  </div>
  </div>
 
- <div className="overflow-auto flex-1">
+  <div className="overflow-auto" style={{ maxHeight: 'calc(100vh - 140px)' }}>
  <table className="w-full text-xs text-left text-gray-500">
  <thead className="bg-[#567469] text-white bg-[#567469] text-white text-xs text-white uppercase bg-[#567469]">
  <tr>
  
- <th className="px-4 py-1.5">Login</th>
- <th className="px-4 py-1.5">Superadmin</th>
- <th className="px-4 py-1.5">Tenant (Vínculo)</th>
- <th className="px-4 py-1.5">Ações</th>
+ <th style={{ top: 0 }} className="sticky z-10 bg-[#567469] px-4 py-1.5">Login</th>
+ <th style={{ top: 0 }} className="sticky z-10 bg-[#567469] px-4 py-1.5">Superadmin</th>
+  {users.some((u: any) => 'senha' in u) && <th style={{ top: 0 }} className="sticky z-10 bg-[#567469] px-4 py-1.5">Senha</th>}
+ <th style={{ top: 0 }} className="sticky z-10 bg-[#567469] px-4 py-1.5">Tenant (Vínculo)</th>
+ <th style={{ top: 0 }} className="sticky z-10 bg-[#567469] px-4 py-1.5">Ações</th>
  </tr>
  </thead>
  <tbody>
@@ -1239,6 +1257,7 @@ export default function SuperadminPage({ defaultTab = 'users' }: SuperadminPageP
  {user.superadmin === 'S' ? 'SIM' : 'NÃO'}
  </span>
  </td>
+  {'senha' in (user as any) && <td className="px-2 py-1 font-mono text-gray-700">{(user as any).senha || '-'}</td>}
  <td className="px-2 py-1">
  {user.id_conexao_banco ? (
  <span className="text-[#32423D]">{user.nome_cliente} ({user.db_name})</span>
